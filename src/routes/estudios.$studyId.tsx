@@ -214,6 +214,7 @@ function SourceCard({ s, studyId }: { s: SourceRow; studyId: string }) {
   const update = useListeningMutation(fn.updateSource, studyId);
   const remove = useListeningMutation(fn.removeSource, studyId);
   const more = useListeningMutation(fn.startExtraction, studyId);
+  const recover = useListeningMutation(fn.syncExtraction, studyId);
   const u = new URL(s.url);
   const platform = s.platform as Platform;
   const st = STATUS[s.status] ?? STATUS["pendiente"]!;
@@ -246,17 +247,20 @@ function SourceCard({ s, studyId }: { s: SourceRow; studyId: string }) {
             <input disabled={locked} type="checkbox" checked={s.include_replies} onChange={(e) => update.mutate({ id: s.id, patch: { include_replies: e.target.checked } })} /> Respuestas
           </label>
           {!locked && (
-            <div className="ml-auto flex gap-3 font-mono text-xs uppercase">
+            <div className="ml-auto flex flex-wrap gap-3 font-mono text-xs uppercase">
               {(s.status === "pendiente" || s.status === "lista") && (
                 <button onClick={() => update.mutate({ id: s.id, patch: { status: s.status === "lista" ? "pendiente" : "lista" } })} className="hover:text-accent">{s.status === "lista" ? "Desmarcar" : "Lista"}</button>
               )}
               {(s.status === "extraida" || s.status === "error") && (
-                <button disabled={more.isPending} onClick={() => more.mutate({ sourceIds: [s.id] })} className="text-accent hover:underline" title="Vuelve a buscar y suma solo comentarios nuevos, sin repetidos">Extraer más</button>
+                <button disabled={more.isPending || recover.isPending} onClick={() => more.mutate({ sourceIds: [s.id] })} className="text-accent hover:underline" title="Vuelve a buscar y suma solo comentarios nuevos, sin repetidos">Extraer más</button>
               )}
+              {s.status === "extraida" && s.apify_run_id && <button disabled={recover.isPending || more.isPending} onClick={() => recover.mutate({ sourceId: s.id, recover: true })} className="text-accent hover:underline" title="Incorpora lo ya recopilado, sin iniciar otra extracción de pago">{recover.isPending ? "Recuperando…" : "Recuperar comentarios"}</button>}
               <button onClick={() => remove.mutate({ id: s.id })} className="text-muted-foreground hover:text-destructive">Quitar</button>
             </div>
           )}
         </div>
+        {recover.error && <p className="text-xs text-destructive">{recover.error.message}</p>}
+        {recover.isSuccess && <p role="status" className="text-xs text-success">Recuperación terminada. Total actualizado, sin repetidos.</p>}
       </div>
     </li>
   );

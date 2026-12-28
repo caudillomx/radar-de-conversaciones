@@ -98,16 +98,17 @@ export const startExtraction = createServerFn({ method: "POST" })
 
 /** Ingests available dataset snapshots while running, then finalizes on success. */
 export const syncExtraction = createServerFn({ method: "POST" })
-  .inputValidator((d) => z.object({ sourceId: z.string().uuid() }).parse(d))
-  .handler(async ({ data }) => syncSource(data.sourceId));
+  .inputValidator((d) => z.object({ sourceId: z.string().uuid(), recover: z.boolean().optional() }).parse(d))
+  .handler(async ({ data }) => syncSource(data.sourceId, data.recover));
 
 /** Plain implementation shared by the page poll and the scheduled job. */
-export async function syncSource(sourceId: string) {
+export async function syncSource(sourceId: string, recover = false) {
     const data = { sourceId };
     const { getRun, getItems, normalize } = await import("./apify.server");
     const s = await db();
     const src = must(await s.from("sources").select("*").eq("id", data.sourceId).single());
-    if (!src.apify_run_id || (src.status !== "extrayendo" && src.status !== "iniciando")) return { status: src.status, apifyStatus: null };
+    const recovering = recover && src.status === "extraida";
+    if (!src.apify_run_id || (!recovering && src.status !== "extrayendo" && src.status !== "iniciando")) return { status: src.status, apifyStatus: null };
     const run = await getRun(src.apify_run_id);
     const active = ["READY", "RUNNING", "TIMING-OUT", "ABORTING"].includes(run.status);
     if (!active && run.status !== "SUCCEEDED") {
@@ -115,30 +116,35 @@ export async function syncSource(sourceId: string) {
       await s.from("sources").update({ status: "error", error: err, finished_at: new Date().toISOString() }).eq("id", src.id);
       return { status: "error", apifyStatus: run.status };
     }
-    const items = await getItems(run.defaultDatasetId, Math.min(src.max_comments * 3, 10000));
-    const seen = new Set<string>();
-    const rows = items.flatMap((it, i) => {
+    let read = 0, valid = 0, ingested = 0;
+    for await (const { items, offset } of getItems(run.defaultDatasetId)) {
+      read += items.length;
+      const seen = new Set<string>();
+      const rows = items.flatMap((it, i) => {
       const n = normalize(src.platform as never, it, src.post_id);
       if (!n || (!src.include_replies && n.is_reply)) return [];
-      const ext = n.external_id ?? `idx-${i}`;
+      const ext = n.external_id ?? `idx-${offset + i}`;
       if (seen.has(ext)) return [];
       seen.add(ext);
       return [{ ...n, external_id: ext, source_id: src.id, raw: it as never }];
     });
-    // Existing IDs make repeated partial snapshots idempotent without rewriting
-    // thousands of already stored comments on every poll.
-    const existing = must(await s.from("comments").select("external_id").eq("source_id", src.id).limit(30000));
-    const stored = new Set(existing.map((comment) => comment.external_id));
-    const fresh = rows.filter((comment) => !stored.has(comment.external_id));
-    for (let i = 0; i < fresh.length; i += 500) {
-      chk(await s.from("comments").upsert(fresh.slice(i, i + 500), { onConflict: "source_id,external_id", ignoreDuplicates: true }));
+      valid += rows.length;
+      // The unique constraint deduplicates across pages and repeated snapshots.
+      for (let i = 0; i < rows.length; i += 500) {
+        const inserted = must(await s.from("comments").upsert(rows.slice(i, i + 500), { onConflict: "source_id,external_id", ignoreDuplicates: true }).select("id"));
+        ingested += inserted.length;
+      }
     }
     const countResult = await s.from("comments").select("id", { count: "exact", head: true }).eq("source_id", src.id);
     chk(countResult);
-    const count = countResult.count ?? rows.length;
+    const count = countResult.count ?? 0;
+    if (recovering) {
+      chk(await s.from("sources").update({ comment_count: count }).eq("id", src.id).eq("apify_run_id", run.id));
+      return { status: src.status, apifyStatus: run.status, ingested, collected: count };
+    }
     if (active) {
       chk(await s.from("sources").update({ comment_count: count }).eq("id", src.id).eq("apify_run_id", run.id));
-      return { status: "extrayendo", apifyStatus: run.status, ingested: fresh.length, collected: count, message: run.statusMessage ?? null };
+      return { status: "extrayendo", apifyStatus: run.status, ingested, collected: count, message: run.statusMessage ?? null };
     }
     // Quick Pulse on X: one extra pass into the threads with the most replies.
     if (src.platform === "x" && !src.extra_pass && src.post_id && run.status === "SUCCEEDED") {
@@ -154,16 +160,16 @@ export async function syncSource(sourceId: string) {
           try {
             const next = await startRun("x", { searchTerms: terms, maxItems: src.max_comments, sort: "Latest + Top", includeSearchTerms: true, deliverMode: "perPost" }, src.max_comments);
             chk(await s.from("sources").update({ extra_pass: true, comment_count: count, apify_run_id: next.id, apify_dataset_id: next.defaultDatasetId }).eq("id", src.id).eq("apify_run_id", run.id));
-            return { status: "extrayendo", apifyStatus: "RUNNING", ingested: fresh.length, collected: count, message: null };
+            return { status: "extrayendo", apifyStatus: "RUNNING", ingested, collected: count, message: null };
           } catch (e) { console.error("X thread pass failed", e); }
         }
       }
     }
-    const fin = rows.length === 0 && items.length > 0 ? { status: "error", error: "La fuente devolvió datos, pero ninguno parece un comentario" } : { status: "extraida", error: null };
+    const fin = valid === 0 && read > 0 ? { status: "error", error: "La fuente devolvió datos, pero ninguno parece un comentario" } : { status: "extraida", error: null };
     // X: schedule one later re-extraction; only new IDs get stored.
     const recheck = src.platform === "x" && !src.rechecked && fin.status === "extraida" ? { recheck_at: new Date(Date.now() + X_RECHECK_HOURS * 3600_000).toISOString() } : {};
     chk(await s.from("sources").update({ ...fin, ...recheck, comment_count: count, finished_at: new Date().toISOString() }).eq("id", src.id).eq("apify_run_id", run.id));
-    return { status: fin.status, apifyStatus: run.status, ingested: rows.length };
+    return { status: fin.status, apifyStatus: run.status, ingested, collected: count };
 }
 
 export const X_RECHECK_HOURS = 4;

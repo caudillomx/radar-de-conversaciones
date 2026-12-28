@@ -87,8 +87,17 @@ export async function startRun(p: Platform, input: unknown, max: number) {
 export async function getRun(runId: string) {
   return (await call<{ data: Run }>(`/actor-runs/${runId}`)).data;
 }
-export async function getItems(datasetId: string, limit: number) {
-  return call<Record<string, unknown>[]>(`/datasets/${datasetId}/items?clean=true&limit=${limit}`);
+/** Read a fixed snapshot in bounded pages, independent of the requested target. */
+export async function* getItems(datasetId: string) {
+  const { data } = await call<{ data: { cleanItemCount: number } }>(`/datasets/${datasetId}`);
+  let offset = 0;
+  while (offset < data.cleanItemCount) {
+    const limit = Math.min(1000, data.cleanItemCount - offset);
+    const items = await call<Record<string, unknown>[]>(`/datasets/${datasetId}/items?clean=true&offset=${offset}&limit=${limit}`);
+    if (!items.length) throw new Error("No se pudieron leer todos los comentarios recopilados. Intenta recuperarlos de nuevo.");
+    yield { items, offset };
+    offset += items.length;
+  }
 }
 
 export type NormalizedComment = {
