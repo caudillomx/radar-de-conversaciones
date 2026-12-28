@@ -16,7 +16,7 @@ export type Database = {
     Tables: {
       analyses: {
         Row: {
-          batch_attempts: Json
+          batch_attempts: NonNullable<Json>
           batches_done: number
           batches_total: number
           codebook: Json | null
@@ -35,8 +35,9 @@ export type Database = {
           study_id: string
           synthesis: Json | null
         }
+        ComputedFields: never
         Insert: {
-          batch_attempts?: Json
+          batch_attempts?: NonNullable<Json>
           batches_done?: number
           batches_total?: number
           codebook?: Json | null
@@ -56,7 +57,7 @@ export type Database = {
           synthesis?: Json | null
         }
         Update: {
-          batch_attempts?: Json
+          batch_attempts?: NonNullable<Json>
           batches_done?: number
           batches_total?: number
           codebook?: Json | null
@@ -103,6 +104,7 @@ export type Database = {
           sentiment: string | null
           stance: string | null
         }
+        ComputedFields: never
         Insert: {
           account_type?: string | null
           age?: string | null
@@ -169,6 +171,7 @@ export type Database = {
           text: string
           url: string | null
         }
+        ComputedFields: never
         Insert: {
           author?: string | null
           created_at?: string
@@ -228,6 +231,7 @@ export type Database = {
           study_id: string
           url: string
         }
+        ComputedFields: never
         Insert: {
           apify_dataset_id?: string | null
           apify_run_id?: string | null
@@ -289,6 +293,7 @@ export type Database = {
           topic: string
           updated_at: string
         }
+        ComputedFields: never
         Insert: {
           client?: string | null
           created_at?: string
